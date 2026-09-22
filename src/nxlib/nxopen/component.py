@@ -62,6 +62,7 @@ def find_components_in_assembly_tree(
     parent: NXOpen.Assemblies.Component,
     *part_numbers: str,
     skip_ref_comps: bool = True,
+    skip_suppressed_comps: bool = True,
 ) -> list[NXOpen.Assemblies.Component]:
     """Recursively find components within an assembly tree.
 
@@ -77,6 +78,9 @@ def find_components_in_assembly_tree(
         sub-trees. Default ``True``. If ``True``, the entire tree will be opened
         in order to determine which components are reference. Set to ``False`` to
         avoid the side-effect of opening components.
+    skip_suppressed_comps
+        Skip suppressed components. Will also skip any unsuppressed child components
+        with suppressed parents.
 
     Returns
     -------
@@ -91,7 +95,9 @@ def find_components_in_assembly_tree(
     def _search(parent: NXOpen.Assemblies.Component) -> None:
         """Inner function to avoid needing result in the main function signature."""
         for child in parent.GetChildren():
-            if skip_ref_comps and component_is_reference(child):
+            if (skip_suppressed_comps and child.IsSuppressed) or (
+                skip_ref_comps and component_is_reference(child)
+            ):
                 continue
             # NOTE: In managed (Teamcenter) mode, the DB_PART_NO attribute denotes the
             # part number. This attribute is not always present in native NX, so instead
