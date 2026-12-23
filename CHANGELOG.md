@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [0.9.2] - 2026-12-11
+
+### Fixed
+- User's `PYTHONPATH` is no longer included in NX interpreter, and NX's sitecustomize.py won't be overwritten.
+- Environment variables are sourced from .env or .site-env at import time, ensuring consistency in all functions that read them.
+
 ## [0.9.1] - 2026-09-15
 
 ### Changed

@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 
 
 def main():
+    logger.debug("This retains DEBUG level.")
     logger.info("This retains INFO level.")
     try:
         1 / 0  # pyright: ignore[reportUnusedExpression]

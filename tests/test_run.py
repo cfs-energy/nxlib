@@ -21,7 +21,6 @@ import sys
 from pathlib import Path
 
 import pytest
-from dotenv import load_dotenv
 
 import nxlib
 from nxlib.tc_auth import tc_credential_args
@@ -214,78 +213,107 @@ def test_run_journal_close_part(capfd):
     assert not last_line.endswith("is deleted.")
 
 
-def test_set_env_local_python(monkeypatch):
+@pytest.mark.skipif(not nxlib.status.nx_installed, reason="only run if NX is installed")
+def test_run_journal_local_ignores_pythonpath_sitecustomize(monkeypatch, tmp_path):
+    """A ``sitecustomize.py`` on the user's ``PYTHONPATH`` must not shadow NX's own
+    ``sitecustomize.py`` when running with the local interpreter, or every
+    ``import NXOpen.*`` will fail."""
+    # Clear sys.path of entries from the user's ``PYTHONPATH`` variable.
+    user_pythonpath = os.environ.get("PYTHONPATH", "")
+    user_entries = {
+        os.path.normcase(os.path.abspath(p))
+        for p in user_pythonpath.split(os.pathsep)
+        if p
+    }
+    monkeypatch.setattr(
+        sys,
+        "path",
+        [
+            p
+            for p in sys.path
+            if os.path.normcase(os.path.abspath(p)) not in user_entries
+        ],
+    )
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+
+    # Put a sitecustomize.py on PYTHONPATH, as if the interpreter had started with it
+    site_dir = tmp_path / "site"
+    site_dir.mkdir()
+    (site_dir / "sitecustomize.py").write_text("# shadows NX's sitecustomize.py\n")
+    monkeypatch.setenv("PYTHONPATH", str(site_dir))
+    monkeypatch.syspath_prepend(str(site_dir))
+
+    # run_journal sets these; restore them afterwards
     monkeypatch.delenv("UGII_PYTHON_LIBRARY_DIR", raising=False)
     monkeypatch.delenv("UGII_PYTHONPATH", raising=False)
+
+    journal_path = tmp_path / "import_nxopen.py"
+    journal_path.write_text("import NXOpen.UF\n")
+
+    result = nxlib.run_journal(journal_path, run_mode="native", local=True)
+    assert result == 0, "Journal importing NXOpen.UF should run successfully"
+
+
+@pytest.mark.skipif(not nxlib.status.nx_installed, reason="only run if NX is installed")
+def test_set_env_local_python(monkeypatch, tmp_path):
+    monkeypatch.delenv("UGII_PYTHON_LIBRARY_DIR", raising=False)
+    monkeypatch.delenv("UGII_PYTHONPATH", raising=False)
+
+    # Simulate a local interpreter with a user PYTHONPATH entry
+    user_dir = str(tmp_path)
+    monkeypatch.setenv("PYTHONPATH", user_dir)
+    monkeypatch.syspath_prepend(user_dir)
+    original_sys_path = list(sys.path)
+
     run._set_env_local_python()
-    assert os.environ["UGII_PYTHONPATH"] == ";".join(sys.path), (
-        "UGII_PYTHONPATH should be set to local interpreter's sys.path"
+    nx_sys_path = os.environ["UGII_PYTHONPATH"].split(os.pathsep)
+    assert user_dir not in nx_sys_path, "PYTHONPATH entries should be excluded."
+    assert nx_sys_path[:-1] == [p for p in original_sys_path if p != user_dir], (
+        "Non-PYTHONPATH entries in sys.path should be in order."
     )
+    assert nx_sys_path[-1] == str(nxlib.status.nx_python_root), (
+        "NX Python root should be appended"
+    )
+    assert os.environ["PYTHONPATH"] == user_dir, "PYTHONPATH should be left intact"
     assert os.environ["UGII_PYTHON_LIBRARY_DIR"] == sys.base_prefix, (
         "UGII_PYTHON_LIBRARY_DIR should be set to the local interpreter's base prefix."
     )
-    if nxlib.status.nx_installed:
-        assert str(nxlib.status.nx_python_root) in sys.path, (
-            "NX interpreter Python path should be in system path."
-        )
 
-
-def test_set_env_vars_site(monkeypatch, env_file):
-    """Test that the .site-env is used if present."""
-    contents = "TEST_ENV_VAR=platypus"
-    dotenv_path = env_file(contents)
-
-    def _patched_load_dotenv(*_args, **kwargs):
-        load_dotenv(dotenv_path=kwargs.get("dotenv_path") or dotenv_path)
-
-    monkeypatch.setattr(run, "load_dotenv", _patched_load_dotenv)
-    monkeypatch.setattr(
-        "nxlib.utility.run.importlib.resources.is_resource", lambda *_args: True
-    )
-    monkeypatch.setattr(
-        "nxlib.utility.run.importlib.resources.path", lambda *_args: dotenv_path
-    )
-    run._set_env_vars(run.TcAuthMethod.AUTO)
-    assert os.environ["TEST_ENV_VAR"] == "platypus", (
-        "Environment variables should be set"
+    # Repeated calls must give the same environment
+    run._set_env_local_python()
+    assert os.environ["UGII_PYTHONPATH"].split(os.pathsep) == nx_sys_path, (
+        "Repeated calls should produce the same NX system path."
     )
 
 
 @pytest.mark.parametrize(
     "auth_method", [run.TcAuthMethod.SSO, run.TcAuthMethod.PASSWORD]
 )
-def test_set_env_vars_local(monkeypatch, env_file, auth_method):
-    """Test that local .env file is used if site env doesn't exist."""
-    contents = "TEST_ENV_VAR=platypus"
+def test_run_journal_sso_vars(monkeypatch, tmp_path, auth_method, nx_install):
+    """Test that run_journal only keeps SSO env vars when SSO is the auth method."""
+    monkeypatch.setenv("UGII_BASE_DIR", str(nx_install))
+    journal_path = tmp_path / "journal.py"
+    journal_path.touch()
+
+    exec_calls = []
+
+    def _patched_subprocess_run(args, **kwargs):
+        exec_calls.append(args)
+        return subprocess.CompletedProcess(args, returncode=0)
+
+    monkeypatch.setattr(run.subprocess, "run", _patched_subprocess_run)
+
     sso_vars = ["NX_SSO_URL", "NX_SSO_APP_ID", "TCSSO_SESSION_AGENT_PATH"]
     for n, sso_var in enumerate(sso_vars):
-        contents = contents + f"\n{sso_var}=Test_{n}"
-    dotenv_path = env_file(contents)
+        monkeypatch.setenv(sso_var, f"Test_{n}")
+    monkeypatch.delenv("ENABLE_SSO", raising=False)
 
-    def _patched_load_dotenv(*_args, **kwargs):
-        load_dotenv(dotenv_path=kwargs.get("dotenv_path") or dotenv_path)
-
-    monkeypatch.setattr(run, "load_dotenv", _patched_load_dotenv)
-    monkeypatch.setattr(
-        "nxlib.utility.run.importlib.resources.is_resource", lambda *_args: False
-    )
-    run._set_env_vars(auth_method)
-    assert os.environ["TEST_ENV_VAR"] == "platypus", (
-        "Environment variables should be set"
-    )
+    assert run.run_journal(journal_path, auth_method=auth_method) == 0
+    assert exec_calls, "run_journal.exe should have been called"
     for var in sso_vars:
         if auth_method is run.TcAuthMethod.SSO:
             assert var in os.environ.keys(), "SSO env vars should remain"
         else:
             assert var not in os.environ.keys(), "SSO env vars should have been deleted"
-
-
-@pytest.fixture
-def env_file(tmp_path):
-    def _env_file(contents: str):
-        env_path = tmp_path / ".env"
-        with open(env_path, "w") as env_fp:
-            env_fp.write(contents)
-        return env_path
-
-    return _env_file
+    if auth_method is not run.TcAuthMethod.SSO:
+        assert os.environ["ENABLE_SSO"] == "false", "SSO should be disabled"

@@ -14,7 +14,6 @@
 # limitations under the License.
 """Run a journal or arbitrary Python code through managed teamcenter."""
 
-import importlib.resources
 import logging
 import os
 import subprocess
@@ -23,8 +22,6 @@ import tempfile
 import warnings
 from pathlib import Path
 from typing import Literal, Optional
-
-from dotenv import load_dotenv
 
 import nxlib
 from nxlib._logging import log_socket_listener
@@ -110,8 +107,13 @@ def run_journal(
         msg = f"Could not locate {run_journal_exe_path}"
         raise FileNotFoundError(msg)
 
-    # Set up the environment variables for TC/NX execution
-    _set_env_vars(auth_method)
+    if auth_method.resolve() != TcAuthMethod.SSO:
+        # These SSO environment variables may be specified in the .env file. Teamcenter
+        # will try to authenticate using SSO if these are set, so if we are planning
+        # on using a username/password, we need to manually unset them first.
+        os.environ["ENABLE_SSO"] = "false"
+        for sso_var in ["NX_SSO_URL", "NX_SSO_APP_ID", "TCSSO_SESSION_AGENT_PATH"]:
+            os.environ.pop(sso_var, None)
 
     if local:
         _set_env_local_python()
@@ -134,14 +136,19 @@ def run_journal(
 
     logger.info("Running %s", " ".join(exec_args))
     with log_socket_listener() as port:
+        env = {
+            **os.environ,
+            "NXLIB_LOG_SOCKET_PORT": str(port),
+            "NXLIB_LOG_LEVEL": str(log_level),
+        }
+        if local:
+            # Remove PYTHONPATH if it exists to avoid shadowing NXOpen.
+            # See _set_env_local_python for additional context.
+            env.pop("PYTHONPATH", None)
         res = subprocess.run(
             exec_args,
             # Set the environment variables to connect the journal's logger
-            env={
-                **os.environ,
-                "NXLIB_LOG_SOCKET_PORT": str(port),
-                "NXLIB_LOG_LEVEL": str(log_level),
-            },
+            env=env,
         )
     logger.info("NX Journal completed with exit code %d", res.returncode)
 
@@ -197,45 +204,26 @@ def run_python(
             os.unlink(tmp_journal.name)
 
 
-def _set_env_vars(auth_method: TcAuthMethod) -> None:
-    """Set up the environment variables in order for NX and Teamcenter to execute.
-
-    Attempts to load environment variables from a .env file. If the .site-env file
-    was included in the "utility" module of the nxlib distribution, the environment
-    variables from this file will be used. The .site-env file is intended to have
-    environment variables specific to the user's NX and Teamcenter installation,
-    authentication, and licensing.
-
-    If the .site-env file is not found, environment variables will be loaded from
-    the .env file in the project root, if it exists.
-
-    Parameters
-    ----------
-    auth_method
-        Authentication method for Teamcenter
-    """
-    # Attempt to load site-specific environment variables that are packaged with nxlib
-    if importlib.resources.is_resource("nxlib.utility", ".site-env"):
-        with importlib.resources.path("nxlib.utility", ".site-env") as envfile:
-            logger.debug("Loading environment from %s", envfile.resolve())
-            load_dotenv(dotenv_path=envfile)
-    else:  # Fallback to default .env file if it exists
-        logger.debug("Loading environment from default path...")
-        load_dotenv()
-
-    if auth_method.resolve() != TcAuthMethod.SSO:
-        # These SSO environment variables may be specified in the .env file. Teamcenter
-        # will try to authenticate using SSO if these are set, so if we are planning
-        # on using a username/password, we need to manually unset them first.
-        os.environ["ENABLE_SSO"] = "false"
-        for sso_var in ["NX_SSO_URL", "NX_SSO_APP_ID", "TCSSO_SESSION_AGENT_PATH"]:
-            os.environ.pop(sso_var, None)
-
-
 def _set_env_local_python() -> None:
     """Set the environment variables so that the local Python interpreter will be used,
     instead of the Python interpreter that's built into NX. This allows limited use of
-    third-party libraries within NX."""
-    sys.path.append(str(nxlib.status.nx_python_root))
+    third-party libraries within NX.
+
+    Entries from the user's ``PYTHONPATH`` are excluded from the NX interpreter's
+    path. NX relies on its own ``sitecustomize.py`` (in ``NXBIN/python``) to install
+    the import hook that makes ``NXOpen`` a package; a ``sitecustomize.py`` found
+    earlier on the path (e.g. a user's global helper modules) would shadow it and
+    break every ``import NXOpen.*``."""
+    user_pythonpath = os.environ.get("PYTHONPATH", "")
+    excluded = {
+        os.path.normcase(os.path.abspath(p))
+        for p in user_pythonpath.split(os.pathsep)
+        if p
+    }
+    nx_sys_path = [
+        p for p in sys.path if os.path.normcase(os.path.abspath(p)) not in excluded
+    ]
+    nx_sys_path.append(str(nxlib.status.nx_python_root))
+
     os.environ["UGII_PYTHON_LIBRARY_DIR"] = sys.base_prefix
-    os.environ["UGII_PYTHONPATH"] = ";".join(sys.path)
+    os.environ["UGII_PYTHONPATH"] = ";".join(nx_sys_path)

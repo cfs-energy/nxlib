@@ -27,16 +27,21 @@ import os
 #
 # A test_version unit test exists to ensure that this dynamic
 # version and the version listed in pyproject.toml match.
-__version__ = "0.9.1"
+__version__ = "0.9.2"
 
+# NOTE: The site environment has to be loaded before anything reads nxlib.status,
+# because the NX install paths in nxlib.status depend on UGII_BASE_DIR.
+from ._env import load_site_env
 
-from ._status import (
+load_site_env()
+
+from ._status import (  # noqa: E402
     NxExecutionMode,
     NxFilesystemMode,
     NxHealth,
     NxlibStatus,
 )
-from .exceptions import NxNotInstalledError
+from .exceptions import NxNotInstalledError  # noqa: E402
 
 status = NxlibStatus(__version__)
 # NOTE: models.geometry has conditional logic that depends on status.interpreter_is_nx.

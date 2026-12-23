@@ -53,6 +53,8 @@ set up correctly. Most of these environment variables should have been set up wi
 
 The [.env.sample](.env.sample) file ships with nxlib, and includes the relevant environment variables for using nxlib. Work with your system administrator to fill this out, rename it to `.env`, and place it in the root of your project.
 
+These environment variables are loaded when `nxlib` is imported, before `nxlib` works out the paths to your NX installation (`run_journal.exe`, `ugraf.exe`, `NXBIN/python`). Variables that are already set in your machine or shell environment always take precedence over the values in the file. To use a different NX installation, set `UGII_BASE_DIR` in your environment, and check the result with `nxlib status -v`.
+
 ## Linking nxlib to the NX interpreter
 Installing a library of functions for use with NXOpen is not as trivial as running `pip install cfs-nxlib`, since the Python interpreter used by NX is not the same as your system-level Python installation or your virtual environment. This presents the challenge of ensuring that `nxlib` will be importable by the NX Python interpreter from your specific NX journal.
 
